@@ -28,8 +28,8 @@ New files and everything under `c0/` are excluded.
 | `crates/ui-egui/src/theme.rs` | 4 | Declare `theme::host` (2 including spacing), resolve the tokens at the single getter (1 replaced), reapply host widget visuals when upstream reapplies appearance (1) | Context-local palette overrides survive every frame and theme change | Not yet (generic theme seam) |
 | `crates/ui-egui/src/window_ui.rs` | 2 | Two app-wide UiState fields listed in the exhaustive destructure (`title_bar: _`, `community_links: _`) | Forced: upstream destructures `UiState` exhaustively, so every new field must be named there | Not yet (forced by upstream's exhaustive pattern) |
 
-Total: 57 added lines in 18 modified upstream files, including replacements.
-Ratchet: 57 (58 before the 20261119 pull, less one: the Discord footer switch now sits in `bottom_links`, which upstream's scrolling menu reads; 56 before the 20261030 pull, plus 2 forced when upstream moved the About tab into `about_dialog`, which has no app handle; 54 before the 20261028 pull, plus the 2 `window_ui.rs` lines forced by upstream's
+Total: 184 added lines in 23 modified upstream files, including replacements.
+Ratchet: 184 (2026-12-25: +127 in `crates/pdf`: an exported PDF keeps only the shown part of a photo and none of its data; to be offered upstream, gone when they take it; 57 before (58 before the 20261119 pull, less one: the Discord footer switch now sits in `bottom_links`, which upstream's scrolling menu reads; 56 before the 20261030 pull, plus 2 forced when upstream moved the About tab into `about_dialog`, which has no app handle; 54 before the 20261028 pull, plus the 2 `window_ui.rs` lines forced by upstream's
 exhaustive `UiState` destructure; every other line moved with its upstream code, unchanged in count).
 
 The About helper reduces the inherited patch by eight added lines; the lockfile adds one.
@@ -39,6 +39,7 @@ roadmap or Word-parity score is changed: this integration adds an embedding tran
 
 ## New files: no upstream patch debt
 
+- `crates/pdf/src/jpeg.rs`: of a JPEG only its picture and colour profile.
 - `c0/wordcraft-host/`: the page, build configuration and handback documentation.
 - `apps/wordcraft-web/src/page_control.rs` and `page_control/{bridge,files}.rs`.
 - `crates/ui-egui/src/c0_host.rs` and `c0_host/c0_{files,panels,chrome,generative}.rs` (`c0.selection`, `c0.place`; no upstream line added).
@@ -58,6 +59,11 @@ roadmap or Word-parity score is changed: this integration adds an embedding tran
 | `c0_host/c0_files.rs` | `io::save_bytes_with`, `cmd::file::export_options`, Session password and immutable committed document | Read-only snapshot/reopen and encrypted snapshot tests |
 | `page_control/files.rs` | Services inbox/open_async, upstream file filter registry and file count cap; an atomic pending flag makes late chooser answers inert | Native cancellation token test; wasm feature build |
 | `c0_host/c0_panels.rs` | Existing view commands, ui.startScreen startup preference and toggle-only ui.collapseRibbon | Per-key report/idempotence tests and no-document mount test |
+| `crates/pdf/src/exporter.rs` | 10 | The picture cache key carries the window the page shows (8 replaced); `Piece` instead of a bare krilla image | An exported PDF holds only the part of a photo the page shows | Yes, as is (a fault of upstream, not a host need) |
+| `crates/pdf/src/exporter/draw.rs` | 9 | Draw the kept piece at its place inside the crop (6 replaced) | Same | Yes, as is (a fault of upstream, not a host need) |
+| `crates/pdf/src/lib.rs` | 3 | Declare `jpeg`; two imports replaced | Same | Yes, as is (a fault of upstream, not a host need) |
+| `crates/pdf/src/picture.rs` | 61 | `kept_pixels`, `photo_piece`, `load_image` with a window (10 replaced) | A cropped photo went into the PDF whole, and every photo with its place, names and small picture | Yes, as is (a fault of upstream, not a host need) |
+| `crates/pdf/src/tests.rs` | 44 | Two tests of the above; the window argument in nine existing calls | Same | Yes, as is (a fault of upstream, not a host need) |
 | `theme/host.rs` | Scalar Color32 token fields and parent's widget visuals derivation; WordCraft currently has no radius tokens | Palette apply/report/clear tests and wasm compile; removed token fields fail to compile |
 | Chrome switches | All four promotional surfaces and ui.discord's latent Help KeyTip; license/authorship is separate from the promotional block | Rendered title-bar, Backstage, Help and About text tests, plus direct-command/KeyTip coverage |
 | `c0_host/c0_chrome.rs` | `ribbon::show` panel call, `ribbon_fit::begin` plan, `panes::show` right-hand panels, `WordApp::session.view` pane flags and `restrict.open` | Rendered tests per mode; the folded dock hides the right panes by clearing their flags around `panes::show` and restoring them, so a new right pane must be added to `RIGHT` |

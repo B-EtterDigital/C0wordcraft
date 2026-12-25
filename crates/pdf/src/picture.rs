@@ -219,32 +219,83 @@ fn path_from(b: &kurbo::BezPath) -> Option<Path> {
     pb.finish()
 }
 
+/// A picture as it is embedded, and the part of its source that is: left, top, width and height as
+/// fractions of the source.
+#[derive(Clone)]
+pub(crate) struct Piece {
+    pub(crate) image: Image,
+    pub(crate) part: [f32; 4],
+}
+
+/// The JPEG quality of the visible part of a cropped photo.
+const CROPPED_JPEG_QUALITY: u8 = 95;
+
 /// Decode a picture for embedding (validated with the `image` crate first, so a broken file
 /// can't fail the whole export), with its brightness and contrast `fx` applied to the pixels.
 ///
-/// A JPEG goes in as it is unless `fx` changes its pixels; corrected pixels go in raw and krilla
-/// compresses them (Flate), and `Exporter::image` embeds one picture with the same corrections
-/// once. Corrected or not, a picture goes through the same size checks and decode, so it never
-/// fails here only because it has corrections.
-pub(crate) fn load_image(data: &Arc<Vec<u8>>, fx: PicFx) -> Option<Image> {
+/// Only what the page shows goes in: of a picture that `window` crops
+/// ([`wordcraft_layout::crop_window`]) the pixels it keeps, and of a JPEG its picture and colour
+/// profile, not the place, names and small picture stored with it ([`crate::jpeg`]). A JPEG keeps
+/// its compressed picture unless it is cropped (then the kept pixels are a JPEG again) or `fx`
+/// changes its pixels; corrected pixels go in raw and krilla compresses them (Flate), and
+/// `Exporter::image` embeds one picture with the same corrections once. Corrected or not, a picture
+/// goes through the same size checks and decode, so it never fails here only because it has
+/// corrections.
+pub(crate) fn load_image(data: &Arc<Vec<u8>>, fx: PicFx, window: [f32; 4]) -> Option<Piece> {
     // The shared probe also charges what the decoder holds beside its output (#3644).
     if !wordcraft_geom::picture::probe(data).is_ok_and(|p| p.fits(wordcraft_geom::MAX_DECODED_BYTES)) {
         return None;
     }
-    load_image_within(data, fx, wordcraft_geom::MAX_DECODED_BYTES)
+    load_image_within(data, fx, window, wordcraft_geom::MAX_DECODED_BYTES)
 }
 
 /// [`load_image`] with an explicit RGBA byte budget (a small one in tests).
-pub(crate) fn load_image_within(data: &Arc<Vec<u8>>, fx: PicFx, budget: u64) -> Option<Image> {
+pub(crate) fn load_image_within(data: &Arc<Vec<u8>>, fx: PicFx, window: [f32; 4], budget: u64) -> Option<Piece> {
     let fmt = wordcraft_geom::picture::guess_format(data)?;
     // The decision to draw or not is the shared one (`wordcraft_geom::picture`), the one strict
     // export checks with.
     let dec = wordcraft_geom::picture::decode_for_drawing(data, budget, MAX_IMAGE_SIDE).ok()?;
     let (w, h) = (dec.width(), dec.height());
-    if !fx.changes_pixels() && fmt == image::ImageFormat::Jpeg && matches!(dec.color(), image::ColorType::L8 | image::ColorType::Rgb8) {
-        return Image::from_jpeg(data.clone().into(), true).ok();
+    let photo = !fx.changes_pixels() && fmt == image::ImageFormat::Jpeg && matches!(dec.color(), image::ColorType::L8 | image::ColorType::Rgb8);
+    let kept = kept_pixels(window, w, h);
+    if photo
+        && kept == [0, 0, w, h]
+        && let Some(image) = crate::jpeg::picture_only(data).and_then(|jpeg| Image::from_jpeg(jpeg.into(), true).ok())
+    {
+        return Some(Piece { image, part: [0.0, 0.0, 1.0, 1.0] });
+    }
+    let [x, y, kept_w, kept_h] = kept;
+    let dec = if kept == [0, 0, w, h] { dec } else { dec.crop_imm(x, y, kept_w, kept_h) };
+    let part = [x as f32 / w as f32, y as f32 / h as f32, kept_w as f32 / w as f32, kept_h as f32 / h as f32];
+    if photo && let Some(image) = photo_piece(&dec, data) {
+        return Some(Piece { image, part });
     }
     let mut px = dec.into_rgba8().into_raw();
     fx.apply_rgba(&mut px);
-    Some(Image::from_rgba8(px, w, h))
+    Some(Piece { image: Image::from_rgba8(px, kept_w, kept_h), part })
+}
+
+/// The pixels `window` (left, top, width and height as fractions) touches of a picture `w` × `h`:
+/// left, top, width and height, at least one pixel each way.
+fn kept_pixels(window: [f32; 4], w: u32, h: u32) -> [u32; 4] {
+    let side = |from: f32, len: f32, n: u32| {
+        let n64 = f64::from(n);
+        let first = (f64::from(from) * n64 + 1e-3).floor().clamp(0.0, n64 - 1.0);
+        let last = ((f64::from(from) + f64::from(len)) * n64 - 1e-3).ceil().clamp(first + 1.0, n64);
+        // Whole numbers between 0 and `n`; a NaN is 0.
+        (first as u32, (last - first) as u32)
+    };
+    let [left, top, width, height] = window;
+    let ((x, kept_w), (y, kept_h)) = (side(left, width, w), side(top, height, h));
+    if kept_w == 0 || kept_h == 0 { [0, 0, w, h] } else { [x, y, kept_w, kept_h] }
+}
+
+/// The kept part `dec` of the photo `source` as a JPEG again, with the photo's colour profile.
+fn photo_piece(dec: &image::DynamicImage, source: &[u8]) -> Option<Image> {
+    let jpeg = if dec.color() == image::ColorType::L8 {
+        wordcraft_geom::picture::encode_format(dec, image::ImageFormat::Jpeg).ok()?
+    } else {
+        wordcraft_geom::picture::encode_jpeg(dec.as_rgb8()?, dec.width(), dec.height(), CROPPED_JPEG_QUALITY).ok()?
+    };
+    Image::from_jpeg(crate::jpeg::with_profile_of(jpeg, source).into(), true).ok()
 }

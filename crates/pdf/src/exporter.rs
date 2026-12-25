@@ -2,11 +2,11 @@ use super::export::Fit;
 use super::glyphs::{baseline, cluster_ends, glyph_id, glyph_outlines, left_to_right, split_clusters, visual_order};
 use super::options::{PdfError, PdfOptions};
 use super::paint::{append_path, fill, grown, norm, ok, paint_fill, pdf_line_cap, rect_path, shape_effects, shape_path};
-use super::picture::{Vector, build_vector, load_image, paint_of, vector_picture};
+use super::picture::{Piece, Vector, build_vector, load_image, paint_of, vector_picture};
 use super::tags::{Role, TagEntry, figure_alt, graphic_alt, holds_picture, holds_text};
 use super::{
     Annotation, Arc, Artifact, ArtifactType, ClKind, ContentTag, DocLayout, DocPath, Document, Draw, FaceRef, Fill, FillRule, Font, HashMap, HashSet,
-    Identifier, Image, InlineObject, ItemDisplay, KrillaGlyph, LineCap, LineEnd, LineJoin, LineStyle, LinkAnnotation, Node, NonZeroU16, Outline,
+    Identifier, InlineObject, ItemDisplay, KrillaGlyph, LineCap, LineEnd, LineJoin, LineStyle, LinkAnnotation, Node, NonZeroU16, Outline,
     OutlineNode, Page, PathBuilder, Placed, Point, Rect, Rgb, ShapeKind, Size, SpanTag, StoryRef, Stroke, StrokeDash, Surface, Tag, TagGroup,
     TagKind, TagTree, Target, Transform, WriteError, XyzDestination, krilla, rgb, write,
 };
@@ -28,9 +28,10 @@ pub(crate) struct Exporter<'a> {
     /// Faces whose glyphs are drawn as outlines because krilla can't subset them.
     pub(crate) outlined: &'a HashSet<u32>,
     pub(crate) cmaps: HashMap<u32, Arc<HashMap<u32, char>>>,
-    /// Embedded pictures by media key and the brightness and contrast baked into them, so one
-    /// picture with the same corrections is embedded once however often it's drawn.
-    pub(crate) images: HashMap<(String, i32, i32), Option<Image>>,
+    /// Embedded pictures by media key, the brightness and contrast baked into them and the part of
+    /// them a crop keeps, so one picture cropped and corrected alike is embedded once however often
+    /// it's drawn.
+    pub(crate) images: HashMap<(String, i32, i32, [u32; 4]), Option<Piece>>,
     /// Parsed metafiles by media key (`None`: not readable).
     pub(crate) vectors: HashMap<String, Option<Arc<Vector>>>,
     pub(crate) tags: Vec<TagEntry>,
@@ -104,14 +105,15 @@ impl Exporter<'_> {
         v
     }
 
-    fn image(&mut self, key: &str, fx: PicFx) -> Option<Image> {
+    /// The picture `key` as far as `window` (`wordcraft_layout::crop_window`) shows it.
+    fn image(&mut self, key: &str, fx: PicFx, window: [f32; 4]) -> Option<Piece> {
         // Corrected pixels are embedded apart from the picture's own (#1711, #1766).
         let fx = fx.clamped();
-        let cache_key = (key.to_string(), fx.bright, fx.contrast);
+        let cache_key = (key.to_string(), fx.bright, fx.contrast, window.map(f32::to_bits));
         if let Some(i) = self.images.get(&cache_key) {
             return i.clone();
         }
-        let img = self.doc.media.get(key).and_then(|d| load_image(d, fx));
+        let img = self.doc.media.get(key).and_then(|d| load_image(d, fx, window));
         if img.is_none() {
             log::warn!("PDF: picture `{key}` could not be decoded");
         }

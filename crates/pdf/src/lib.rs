@@ -7,8 +7,8 @@
 //!   mapping taken from the paragraph text, so text is selectable, searchable and extractable.
 //!   Synthetic bold (fill + stroke) and italic (skew) follow the renderer.
 //! - **Graphics:** fills (highlight, shading, cell fills), rules and underlines (solid, dotted,
-//!   dashed, double, wave), shapes, pictures (decoded with `image`; JPEG passed through, the rest
-//!   embedded losslessly; WMF and EMF drawn as vector paths and embedded bitmaps) with cropping and
+//!   dashed, double, wave), shapes, pictures (decoded with `image`; a JPEG as it is, without its
+//!   metadata, the rest embedded losslessly, of a cropped one only the pixels its crop keeps; WMF and EMF drawn as vector paths and embedded bitmaps) with cropping and
 //!   opacity, the page colour and the watermark.
 //! - **Interactive:** link annotations for hyperlinked runs (URLs and internal `#bookmark`
 //!   links) and a document outline built from the headings (outline levels).
@@ -57,6 +57,7 @@ use wordcraft_layout::{DocLayout, LayoutCache, NumeralMode, Page, Placed, layout
 mod export;
 mod exporter;
 mod glyphs;
+mod jpeg;
 mod metadata;
 mod options;
 mod paint;

@@ -1107,7 +1107,7 @@ fn a_crop_keeping_a_sliver_draws_the_source_that_much_wider() {
         w
     };
     let sliver = [0.47, 0.0, 0.5, 0.0];
-    // The bitmap: the whole image drawn behind the frame's clip.
+    // The bitmap: a pixel of the kept part is as wide as one of the whole image spanning 1/0.03 frames.
     let (whole, cropped) = (widest(png(), "png", [0.0; 4]).0, widest(png(), "png", sliver).0);
     assert!(whole > 0.0 && (cropped / whole - 1.0 / 0.03).abs() < 0.5, "png: {whole} → {cropped}");
     // The metafile: its red right half, a filled path.
@@ -1137,10 +1137,10 @@ fn progressive_jpeg_header(w: u16, h: u16) -> Vec<u8> {
 #[test]
 fn progressive_jpeg_coefficients_count_toward_the_image_budget() {
     assert!(wordcraft_geom::decode_fits(7900, 7900, wordcraft_geom::MAX_DECODED_BYTES));
-    assert!(load_image(&Arc::new(progressive_jpeg_header(7900, 7900)), PicFx::default()).is_none());
+    assert!(load_image(&Arc::new(progressive_jpeg_header(7900, 7900)), PicFx::default(), WHOLE).is_none());
     let baseline =
         wordcraft_geom::picture::encode_format(&image::DynamicImage::from(image::RgbImage::new(64, 64).clone()), image::ImageFormat::Jpeg).unwrap();
-    assert!(load_image(&Arc::new(baseline), PicFx::default()).is_some(), "other JPEGs still embed");
+    assert!(load_image(&Arc::new(baseline), PicFx::default(), WHOLE).is_some(), "other JPEGs still embed");
 }
 
 /// #1502: an inline picture's Figure carries its own alt text, not the "picture" fallback.
@@ -2519,8 +2519,8 @@ fn hostile_picture_header_is_refused_without_allocating() {
     // Refused from the header by the shared decode budget, before anything is decoded, not by
     // the missing pixel data that follows.
     assert!(!wordcraft_geom::picture::probe(&png).is_ok_and(|p| p.fits(wordcraft_geom::MAX_DECODED_BYTES)));
-    assert!(load_image(&data, PicFx::new(80_000, -80_000, 0)).is_none());
-    assert!(load_image(&data, PicFx::default()).is_none());
+    assert!(load_image(&data, PicFx::new(80_000, -80_000, 0), WHOLE).is_none());
+    assert!(load_image(&data, PicFx::default(), WHOLE).is_none());
     let mut d = Document::new();
     let media = d.add_media(png, "png");
     let pic = InlineObject::Image {
@@ -2728,23 +2728,26 @@ fn zero_width_connector_dashes() {
     }
 }
 
+/// The crop window that keeps the whole picture.
+const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
 #[test]
 fn image_budget_is_checked_from_the_header() {
     let data = Arc::new(png());
     // The decoded image and its RGBA conversion are charged: two buffers at peak.
-    assert!(load_image_within(&data, PicFx::default(), 1024).is_some());
-    assert!(load_image_within(&data, PicFx::default(), 1023).is_none());
+    assert!(load_image_within(&data, PicFx::default(), WHOLE, 1024).is_some());
+    assert!(load_image_within(&data, PicFx::default(), WHOLE, 1023).is_none());
     // 16-bit RGBA decodes to 8 bytes a pixel, alive with its RGBA8 conversion: 12 bytes a pixel.
     let img16 = image::ImageBuffer::<image::Rgba<u16>, _>::from_fn(16, 8, |x, y| image::Rgba([x as u16 * 999, y as u16, 9, 65535]));
     let wide = wordcraft_geom::picture::encode_format(&image::DynamicImage::ImageRgba16(img16).clone(), image::ImageFormat::Png).unwrap();
     let wide = Arc::new(wide);
-    assert!(load_image_within(&wide, PicFx::default(), 1024).is_none(), "two RGBA8 buffers' worth is not enough for RGBA16");
-    assert!(load_image_within(&wide, PicFx::default(), 1536).is_some());
+    assert!(load_image_within(&wide, PicFx::default(), WHOLE, 1024).is_none(), "two RGBA8 buffers' worth is not enough for RGBA16");
+    assert!(load_image_within(&wide, PicFx::default(), WHOLE, 1536).is_some());
     // A header (valid CRC) claiming 30000x30000 with no pixel data reads fine, then the budget refuses it.
     let hdr = ihdr_only_png(30_000, 30_000);
     let dims = wordcraft_geom::picture::dimensions(hdr.as_slice()).unwrap();
     assert_eq!(dims, (30_000, 30_000));
-    assert!(load_image(&Arc::new(hdr), PicFx::default()).is_none());
+    assert!(load_image(&Arc::new(hdr), PicFx::default(), WHOLE).is_none());
 }
 
 /// Scale to paper size (#2108): every page goes on the chosen paper, turned to the page's
@@ -3273,4 +3276,35 @@ fn chart_and_equation_text_keep_their_pdf_bytes() {
     let expected: std::collections::BTreeSet<String> =
         ["B", "o", "d", "y", " ", "t", "e", "x", "R", "v", "n", "u", "2", "0", "4", "+", "1", "\u{1D465}"].into_iter().map(String::from).collect();
     assert_eq!(shown, expected);
+}
+
+/// A photo cropped on the page: the PDF holds the pixels the crop keeps and nothing the camera
+/// wrote, as a JPEG and as a PNG. The kept part is drawn where the whole picture had it.
+#[test]
+fn a_cropped_photo_leaves_its_cut_part_and_its_metadata_out() {
+    let photo = crate::jpeg::tests::phone_photo(64, 48);
+    let crop = [0.5, 0.25, 0.0, 0.0];
+    let window = wordcraft_layout::crop_window(crop).map(|v| v as f32);
+    let piece = load_image_within(&Arc::new(photo.clone()), PicFx::default(), window, 1 << 20).unwrap();
+    assert_eq!(piece.image.size(), (32, 36));
+    assert_eq!(piece.part, [0.5, 0.25, 0.5, 0.75]);
+    let png_piece = load_image_within(&Arc::new(png()), PicFx::default(), [0.25, 0.5, 0.5, 0.25], 1 << 20).unwrap();
+    assert_eq!((png_piece.image.size(), png_piece.part), ((8, 2), [0.25, 0.5, 0.5, 0.25]));
+    // A crop that isn't on a pixel's edge keeps the pixel it cuts through.
+    let between = load_image_within(&Arc::new(png()), PicFx::default(), [0.3, 0.0, 0.4, 1.0], 1 << 20).unwrap();
+    assert_eq!((between.image.size(), between.part), ((8, 8), [0.25, 0.0, 0.5, 1.0]));
+
+    for crop in [[0.0; 4], crop] {
+        let mut d = Document::new();
+        let media = d.add_media(photo.clone(), "jpg");
+        let mut p = Paragraph::new();
+        let picture =
+            InlineObject::Image { media, w: 70.0, h: 70.0, alt: String::new(), float: Default::default(), crop, fx: Default::default(), ole: None };
+        p.insert_object(0, picture, &CharProps::default()).unwrap();
+        d.body = vec![para_block(p)];
+        let pdf = export(&d, &PdfOptions { compress: false, tagged: false, ..Default::default() }).unwrap();
+        for gone in ["PLACE", "NUMBER", "NAME Ada", "CITY", "SECOND", "COMMENT", "TRAILER"] {
+            assert!(!pdf.windows(gone.len()).any(|window| window == gone.as_bytes()), "{gone} with crop {crop:?}");
+        }
+    }
 }

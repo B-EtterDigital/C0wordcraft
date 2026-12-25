@@ -1,7 +1,7 @@
 use super::text::GlyphPaint;
 use super::{
-    Draw, Exporter, Fill, FillRule, LineCap, LineJoin, LineStyle, PathBuilder, Rect, Rgb, ShapeKind, Size, Stroke, StrokeDash, Surface, Transform,
-    append_path, fill, grown, krilla, norm, ok, paint_fill, pdf_line_cap, rect_path, rgb, shape_effects, shape_path, vector_picture,
+    Draw, Exporter, Fill, FillRule, LineCap, LineJoin, LineStyle, PathBuilder, Piece, Rect, Rgb, ShapeKind, Size, Stroke, StrokeDash, Surface,
+    Transform, append_path, fill, grown, krilla, norm, ok, paint_fill, pdf_line_cap, rect_path, rgb, shape_effects, shape_path, vector_picture,
 };
 use wordcraft_doc::picfx::PicFx;
 
@@ -313,23 +313,25 @@ impl Exporter<'_> {
             vector_picture(self, s, &v, rect, crop, &clip, alpha);
             return;
         }
-        let Some(img) = self.image(media, fx) else {
+        let window = wordcraft_layout::crop_window(*crop).map(|v| v as f32);
+        let Some(Piece { image, part }) = self.image(media, fx, window) else {
             s.set_stroke(None);
             s.set_fill(Some(fill(Rgb(0xD0, 0xD0, 0xD0), 1.0)));
             s.draw_path(&clip);
             s.set_fill(None);
             return;
         };
-        let [cl, ct, vis_w, vis_h] = wordcraft_layout::crop_window(*crop).map(|v| v as f32);
+        let [cl, ct, vis_w, vis_h] = window;
         let (fw, fh) = (rect.w / vis_w, rect.h / vis_h);
-        let Some(size) = Size::from_wh(fw.max(0.01), fh.max(0.01)) else { return };
+        let [pl, pt, pw, ph] = part;
+        let Some(size) = Size::from_wh((fw * pw).max(0.01), (fh * ph).max(0.01)) else { return };
         let fade = alpha < 0.999;
         if fade {
             s.push_opacity(norm(alpha));
         }
         s.push_clip_path(&clip, &FillRule::NonZero);
-        s.push_transform(&Transform::from_translate(rect.x - cl * fw, rect.y - ct * fh));
-        s.draw_image(img, size);
+        s.push_transform(&Transform::from_translate(rect.x + (pl - cl) * fw, rect.y + (pt - ct) * fh));
+        s.draw_image(image, size);
         s.pop();
         s.pop();
         if fade {
